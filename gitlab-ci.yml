@@ -1,0 +1,39 @@
+variables:
+  DOCKER_IMAGE_NAME: "teampass-runtime"
+
+stages:
+  - build
+  - push
+  - deploy
+
+build_container:
+  stage: build
+  services:
+    - docker:dind
+  script:
+    - export TAG=$(echo ${CI_COMMIT_REF_NAME}_${CI_COMMIT_SHORT_SHA} | tr '/' '_')
+    - docker build -t $DOCKER_IMAGE_NAME:$TAG .
+    - docker tag $DOCKER_IMAGE_NAME:$TAG "${NEXUS_REGISTRY}/$DOCKER_IMAGE_NAME:$TAG"
+
+push_to_nexus:
+  stage: push
+  script:
+    - echo "$NEXUS_PASSWORD" | docker login --username "$NEXUS_USERNAME" --password-stdin "$NEXUS_REGISTRY"
+    - export TAG=$(echo ${CI_COMMIT_REF_NAME}_${CI_COMMIT_SHORT_SHA} | tr '/' '_')
+    - docker push "${NEXUS_REGISTRY}/$DOCKER_IMAGE_NAME:$TAG"
+
+deploy_to_nomad:
+  stage: deploy
+  image: $NOMAD_DEPLOY_IMAGE
+  only:
+    - /^dev\//
+  variables:
+    NOMAD_ADDR: ${NOMAD_ADDR_DEV}
+    NOMAD_TOKEN: ${NOMAD_TOKEN_DEV}
+  script:
+    - export IMAGE_TAG=$(echo ${CI_COMMIT_REF_NAME}_${CI_COMMIT_SHORT_SHA} | tr '/' '_')
+    - sed 's|IMAGE_TAG_PLACEHOLDER|'"$IMAGE_TAG"'|g; s|"datacenter-env"|"'"$DATACENTER_DEV"'"|g' < project.nomad > job.nomad
+    - cat job.nomad
+    - nomad validate job.nomad
+    - nomad plan job.nomad || [ $? -eq 0 ] || [ $? -eq 2 ] || true
+    - nomad job run -detach job.nomad
